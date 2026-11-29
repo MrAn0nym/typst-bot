@@ -20,6 +20,7 @@ use crate::conversion::{
 	ConversionInputError,
 };
 use crate::inline_math::InlineMathSettings;
+use crate::owner::OwnerRestriction;
 use crate::render_controls::{
 	create_components, create_private_render_components, create_render_components,
 	handle_component_interaction, render_attribution, schedule_expiration,
@@ -159,6 +160,7 @@ impl Preamble {
 struct Data {
 	pool: Mutex<Worker>,
 	inline_math_settings: InlineMathSettings,
+	owner_restriction: OwnerRestriction,
 }
 
 type PoiseError = Box<dyn std::error::Error + Send + Sync + 'static>;
@@ -1155,10 +1157,16 @@ async fn handle_framework_event(
 		interaction: Interaction::Component(interaction),
 	} = event
 	{
-		if let Err(error) =
-			handle_component_interaction(ctx, interaction, &data.inline_math_settings).await
+		if data
+			.owner_restriction
+			.allows(ctx.http.as_ref(), interaction.guild_id)
+			.await
 		{
-			eprintln!("ERROR Failed to respond to render control interaction: {error:?}");
+			if let Err(error) =
+				handle_component_interaction(ctx, interaction, &data.inline_math_settings).await
+			{
+				eprintln!("ERROR Failed to respond to render control interaction: {error:?}");
+			}
 		}
 	}
 
@@ -1289,13 +1297,12 @@ mod tests {
 	}
 }
 
-pub async fn run(inline_math_settings: InlineMathSettings) {
+pub async fn run(inline_math_settings: InlineMathSettings, owner_restriction: OwnerRestriction) {
 	let token = crate::discord_token();
 
 	let pool = Worker::spawn().await.unwrap();
 
 	let edit_tracker_time = Duration::from_hours(1);
-
 	let intents = GatewayIntents::non_privileged();
 	let framework = poise::Framework::builder()
 		.options(poise::FrameworkOptions {
@@ -1318,6 +1325,17 @@ pub async fn run(inline_math_settings: InlineMathSettings) {
 				version(),
 			],
 			allowed_mentions: Some(CreateAllowedMentions::new()),
+			command_check: Some(|ctx: Context<'_>| {
+				Box::pin(async move {
+					Ok(
+						ctx
+							.data()
+							.owner_restriction
+							.allows(ctx.serenity_context().http.as_ref(), ctx.guild_id())
+							.await,
+					)
+				})
+			}),
 			event_handler: |ctx, event, framework, data| {
 				Box::pin(handle_framework_event(ctx, event, framework, data))
 			},
@@ -1336,6 +1354,7 @@ pub async fn run(inline_math_settings: InlineMathSettings) {
 				Ok(Data {
 					pool: Mutex::new(pool),
 					inline_math_settings,
+					owner_restriction,
 				})
 			})
 		})

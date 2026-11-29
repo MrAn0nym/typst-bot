@@ -27,6 +27,7 @@ Configuration is provided through environment variables:
 | Variable | Required | Description |
 | --- | --- | --- |
 | `DISCORD_TOKEN` | Yes | Discord bot token |
+| `BOT_OWNER_ID` | No | Discord user ID of the bot owner; when set, the bot only responds in servers where that user is a member and does not respond to DMs |
 | `CACHE_DIRECTORY` | No | Directory used for downloaded package cache |
 | `SETTINGS_DIRECTORY` | No | Directory used for persistent bot settings |
 | `TYPST_BOT_WORKER_PATH` | No | Path to the worker executable; defaults to `./worker` |
@@ -51,6 +52,7 @@ Build and run the workspace:
 ```sh
 cargo build --release --workspace
 export DISCORD_TOKEN='your-bot-token'
+export BOT_OWNER_ID='your-discord-user-id'
 export CACHE_DIRECTORY='/absolute/path/to/cache'
 export SETTINGS_DIRECTORY='/absolute/path/to/settings'
 
@@ -71,9 +73,10 @@ export DISCORD_TOKEN='your-bot-token'
 docker compose up -d --build
 ```
 
-Docker Compose passes `DISCORD_TOKEN` directly into the container. It is not written to
-the image or to a secret file. Package cache and bot settings are retained in the
-`cache` and `settings` named volumes.
+Set `BOT_OWNER_ID` before starting Compose to restrict the bot to servers where that
+Discord user is a member. Docker Compose passes `DISCORD_TOKEN` and `BOT_OWNER_ID`
+directly into the container. The token is not written to the image or to a secret file.
+Package cache and bot settings are retained in the `cache` and `settings` named volumes.
 
 To stop the bot:
 

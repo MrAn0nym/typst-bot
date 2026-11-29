@@ -8,6 +8,7 @@ services:
         # The token is passed from the host environment and is not saved in the image or in a file.
         environment:
             DISCORD_TOKEN: ${DISCORD_TOKEN:?DISCORD_TOKEN must be set}
+            BOT_OWNER_ID: ${BOT_OWNER_ID:-}
         # Package cache and bot settings use separate named volumes.
         volumes:
             - cache:/bot/cache
