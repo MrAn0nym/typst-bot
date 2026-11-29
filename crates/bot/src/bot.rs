@@ -7,8 +7,8 @@ use poise::serenity_prelude::GatewayIntents;
 use poise::{async_trait, CreateReply};
 use protocol::VersionResponse;
 use serenity::all::{
-	Attachment, Channel, ChannelId, ChannelType, Context as SerenityContext, Interaction, Message,
-	Permissions,
+	Attachment, Channel, ChannelId, ChannelType, CommandInteraction, Context as SerenityContext,
+	Interaction, Message, Permissions,
 };
 use serenity::builder::{CreateAllowedMentions, CreateAttachment, CreateEmbed};
 use serenity::client::FullEvent;
@@ -30,6 +30,22 @@ use crate::SOURCE_URL;
 /// U+200D is a zero-width joiner.
 /// It prevents the triple backtick from being interpreted as a codeblock but retains ligature support.
 const ZERO_WIDTH_JOINER: char = '\u{200D}';
+const EPHEMERAL_NOTICE_LIFETIME: Duration = Duration::from_secs(10);
+
+fn schedule_ephemeral_command_response_deletion(
+	ctx: &SerenityContext,
+	interaction: &CommandInteraction,
+) {
+	let http = ctx.http.clone();
+	let interaction = interaction.clone();
+	tokio::spawn(async move {
+		tokio::time::sleep(EPHEMERAL_NOTICE_LIFETIME).await;
+
+		if let Err(error) = interaction.delete_response(&http).await {
+			eprintln!("WARN Failed to delete expired ephemeral response: {error:?}");
+		}
+	});
+}
 
 /// Prevent garbled output from codeblocks unwittingly terminated by their own content.
 fn sanitize_code_block(raw: &str) -> impl Display + '_ {
@@ -635,6 +651,19 @@ async fn slash_render(
 				sanitize_code_block(&format!("{error:?}")),
 			);
 			ctx.reply(message).await?;
+			if private_preview {
+				match ctx {
+					poise::Context::Application(application_ctx) => {
+						schedule_ephemeral_command_response_deletion(
+							application_ctx.serenity_context(),
+							application_ctx.interaction,
+						);
+					}
+					poise::Context::Prefix(_) => {
+						unreachable!("slash commands only run as interactions")
+					}
+				}
+			}
 		}
 	}
 
@@ -676,14 +705,24 @@ fn normalize_context_menu_source(content: &str) -> Option<String> {
 async fn render_message(ctx: Context<'_>, message: Message) -> Result<(), PoiseError> {
 	let can_write = can_write_in_channel(ctx, message.channel_id).await?;
 	if !can_write {
-		ctx.send(
-			CreateReply::default()
-				.content(
-					"You need permission to send messages in that channel to render its messages.",
-				)
-				.ephemeral(true),
-		)
-		.await?;
+		ctx
+			.send(
+				CreateReply::default()
+					.content("You need permission to send messages in that channel to render its messages.")
+					.ephemeral(true),
+			)
+			.await?;
+		match ctx {
+			poise::Context::Application(application_ctx) => {
+				schedule_ephemeral_command_response_deletion(
+					application_ctx.serenity_context(),
+					application_ctx.interaction,
+				);
+			}
+			poise::Context::Prefix(_) => {
+				unreachable!("context menu commands only run as application commands")
+			}
+		}
 		return Ok(());
 	}
 
