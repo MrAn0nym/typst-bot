@@ -9,6 +9,7 @@ use serenity::all::{
 use crate::inline_math::InlineMathSettings;
 
 const CONTROL_LIFETIME_SECS: u64 = 5 * 60;
+const CONFIRMATION_PROMPT_LIFETIME: Duration = Duration::from_secs(5);
 const EPHEMERAL_NOTICE_LIFETIME: Duration = Duration::from_secs(10);
 
 #[derive(Debug, PartialEq, Eq)]
@@ -385,12 +386,7 @@ pub(crate) async fn handle_component_interaction(
 	}
 
 	interaction
-		.create_response(
-			&ctx.http,
-			CreateInteractionResponse::Defer(
-				CreateInteractionResponseMessage::new().ephemeral(true),
-			),
-		)
+		.create_response(&ctx.http, deletion_in_progress_response())
 		.await?;
 
 	let deletion = match control.action {
@@ -431,7 +427,6 @@ pub(crate) async fn handle_component_interaction(
 	interaction
 		.edit_response(&ctx.http, EditInteractionResponse::new().content(response))
 		.await?;
-	schedule_ephemeral_response_deletion(ctx, interaction, EPHEMERAL_NOTICE_LIFETIME);
 	Ok(())
 }
 
@@ -475,12 +470,16 @@ async fn prompt_deletion_confirmation(
 			)
 			.await?;
 	}
-	schedule_ephemeral_response_deletion(
-		ctx,
-		interaction,
-		expiration_delay(expires_at, unix_time_secs()),
-	);
+	schedule_ephemeral_response_deletion(ctx, interaction, CONFIRMATION_PROMPT_LIFETIME);
 	Ok(())
+}
+
+fn deletion_in_progress_response() -> CreateInteractionResponse {
+	CreateInteractionResponse::UpdateMessage(
+		CreateInteractionResponseMessage::new()
+			.content("Deleting...")
+			.components(Vec::new()),
+	)
 }
 
 async fn respond_ephemerally(
@@ -529,15 +528,30 @@ async fn publish_render(
 mod tests {
 	use std::time::Duration;
 
+	use serenity::all::CreateInteractionResponse;
+
 	use super::{
-		component_custom_ids, controls_expired, expiration_delay, parse_component_id,
-		private_component_custom_ids, render_attribution, ControlAction, ControlId,
-		CONTROL_LIFETIME_SECS,
+		component_custom_ids, controls_expired, deletion_in_progress_response,
+		expiration_delay, parse_component_id, private_component_custom_ids, render_attribution,
+		ControlAction, ControlId, CONFIRMATION_PROMPT_LIFETIME, CONTROL_LIFETIME_SECS,
 	};
 
 	#[test]
 	fn render_attribution_is_bold_message_text() {
 		assert_eq!(render_attribution(42), "**<@42>**");
+	}
+
+	#[test]
+	fn confirming_deletion_updates_the_confirmation_message() {
+		assert!(matches!(
+			deletion_in_progress_response(),
+			CreateInteractionResponse::UpdateMessage(_),
+		));
+	}
+
+	#[test]
+	fn deletion_confirmation_prompt_expires_after_five_seconds() {
+		assert_eq!(CONFIRMATION_PROMPT_LIFETIME, Duration::from_secs(5));
 	}
 
 	#[test]
