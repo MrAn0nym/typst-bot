@@ -111,6 +111,13 @@ impl InlineMathSettings {
 			.remove(&(channel_id, message_id));
 	}
 
+	async fn is_source_deletion_pending(&self, channel_id: u64, message_id: u64) -> bool {
+		self.pending_source_deletions
+			.lock()
+			.await
+			.contains(&(channel_id, message_id))
+	}
+
 	async fn consume_source_deletion(&self, channel_id: u64, message_id: u64) -> bool {
 		self.pending_source_deletions
 			.lock()
@@ -121,6 +128,10 @@ impl InlineMathSettings {
 
 fn source_for_message(content: &str) -> Option<String> {
 	content.contains('$').then(|| format!("{PREAMBLE}{content}"))
+}
+
+fn is_unknown_message_response(status_code: u16, error_code: isize) -> bool {
+	status_code == 404 && error_code == 10008
 }
 
 fn remove_rendered_message(
@@ -166,11 +177,30 @@ impl EventHandler for InlineMathHandler {
 		new: Option<Message>,
 		event: MessageUpdateEvent,
 	) {
+		if self
+			.settings
+			.is_source_deletion_pending(event.channel_id.get(), event.id.get())
+			.await
+		{
+			return;
+		}
+
 		let message = match new {
 			Some(message) => message,
 			None => match event.channel_id.message(&ctx.http, event.id).await {
 				Ok(message) => message,
 				Err(error) => {
+					if let serenity::Error::Http(
+						serenity::http::HttpError::UnsuccessfulRequest(response),
+					) = &error
+					{
+						if is_unknown_message_response(
+							response.status_code.as_u16(),
+							response.error.code,
+						) {
+							return;
+						}
+					}
 					eprintln!(
 						"ERROR Failed to fetch updated message {} in channel {}: {error:?}",
 						event.id, event.channel_id
@@ -379,8 +409,16 @@ mod tests {
 	use std::time::{SystemTime, UNIX_EPOCH};
 
 	use super::{
-		is_rendered_message, remove_rendered_message, source_for_message, InlineMathSettings, PREAMBLE,
+		is_rendered_message, is_unknown_message_response, remove_rendered_message,
+		source_for_message, InlineMathSettings, PREAMBLE,
 	};
+
+	#[test]
+	fn missing_updated_messages_are_recognized_as_discord_unknown_message_errors() {
+		assert!(is_unknown_message_response(404, 10008));
+		assert!(!is_unknown_message_response(404, 0));
+		assert!(!is_unknown_message_response(500, 10008));
+	}
 
 	#[test]
 	fn renders_the_entire_message_when_it_contains_a_dollar_sign() {
@@ -427,7 +465,9 @@ mod tests {
 		let inline_settings = settings.clone();
 		settings.mark_source_deletion(1, 10).await;
 
+		assert!(settings.is_source_deletion_pending(1, 10).await);
 		assert!(inline_settings.consume_source_deletion(1, 10).await);
+		assert!(!settings.is_source_deletion_pending(1, 10).await);
 		assert!(!settings.consume_source_deletion(1, 10).await);
 
 		settings.mark_source_deletion(1, 11).await;
