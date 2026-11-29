@@ -12,6 +12,9 @@ Plain message text and fenced Typst code blocks are supported.
 
 Use `/render private_preview:true` to receive an ephemeral preview with a button to publish it
 to the channel. The regular `/render` response remains public by default.
+Brief ephemeral notices dismiss themselves after 10 seconds; private previews remain available
+until dismissed, and interactive deletion confirmations disappear when their five-minute controls
+expire.
 
 ## Architecture
 
