@@ -4,14 +4,11 @@ use std::sync::Arc;
 
 use poise::serenity_prelude::{GatewayIntents, Message};
 use serenity::all::{
-	Context, CreateAllowedMentions, CreateAttachment, CreateMessage, EventHandler, Interaction,
-	MessageUpdateEvent,
+	Context, CreateAllowedMentions, CreateAttachment, CreateMessage, EventHandler, MessageUpdateEvent,
 };
 use tokio::sync::{mpsc, Mutex, RwLock};
 
-use crate::render_controls::{
-	create_components, handle_component_interaction, render_attribution, schedule_expiration,
-};
+use crate::render_controls::{create_components, render_attribution, schedule_expiration};
 use crate::worker::Worker;
 
 const PREAMBLE: &str = concat!(
@@ -207,16 +204,6 @@ impl EventHandler for InlineMathHandler {
 				eprintln!(
 					"ERROR Failed to delete inline-math render {rendered_id} after source deletion: {error:?}"
 				);
-			}
-		}
-	}
-
-	async fn interaction_create(&self, ctx: Context, interaction: Interaction) {
-		if let Interaction::Component(interaction) = interaction {
-			if let Err(error) =
-				handle_component_interaction(&ctx, &interaction, &self.settings).await
-			{
-				eprintln!("ERROR Failed to respond to inline-math render control: {error:?}");
 			}
 		}
 	}
