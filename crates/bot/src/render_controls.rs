@@ -9,6 +9,7 @@ use serenity::all::{
 use crate::inline_math::InlineMathSettings;
 
 const CONTROL_LIFETIME_SECS: u64 = 5 * 60;
+const EPHEMERAL_NOTICE_LIFETIME: Duration = Duration::from_secs(10);
 
 #[derive(Debug, PartialEq, Eq)]
 enum ControlAction {
@@ -178,6 +179,10 @@ fn controls_expired(expires_at: u64, now: u64) -> bool {
 	now >= expires_at
 }
 
+fn expiration_delay(expires_at: u64, now: u64) -> Duration {
+	Duration::from_secs(expires_at.saturating_sub(now))
+}
+
 fn unix_time_secs() -> u64 {
 	SystemTime::now()
 		.duration_since(UNIX_EPOCH)
@@ -193,14 +198,29 @@ pub(crate) fn schedule_expiration(
 ) {
 	let http = ctx.http.clone();
 	tokio::spawn(async move {
-		let now = unix_time_secs();
-		tokio::time::sleep(Duration::from_secs(expires_at.saturating_sub(now))).await;
+		tokio::time::sleep(expiration_delay(expires_at, unix_time_secs())).await;
 
 		if let Err(error) = channel_id
 			.edit_message(&http, message_id, EditMessage::new().components(Vec::new()))
 			.await
 		{
 			eprintln!("WARN Failed to remove expired render controls: {error:?}");
+		}
+	});
+}
+
+fn schedule_ephemeral_response_deletion(
+	ctx: &Context,
+	interaction: &ComponentInteraction,
+	delay: Duration,
+) {
+	let http = ctx.http.clone();
+	let interaction = interaction.clone();
+	tokio::spawn(async move {
+		tokio::time::sleep(delay).await;
+
+		if let Err(error) = interaction.delete_response(&http).await {
+			eprintln!("WARN Failed to delete expired ephemeral response: {error:?}");
 		}
 	});
 }
@@ -265,6 +285,7 @@ pub(crate) async fn handle_component_interaction(
 					.components(Vec::new()),
 			)
 			.await?;
+		schedule_ephemeral_response_deletion(ctx, interaction, EPHEMERAL_NOTICE_LIFETIME);
 		return Ok(());
 	}
 
@@ -314,6 +335,7 @@ pub(crate) async fn handle_component_interaction(
 								.content("Unable to verify the original message."),
 						)
 						.await?;
+					schedule_ephemeral_response_deletion(ctx, interaction, EPHEMERAL_NOTICE_LIFETIME);
 					return Ok(());
 				}
 			};
@@ -325,6 +347,7 @@ pub(crate) async fn handle_component_interaction(
 							.content("You can only delete messages that you authored."),
 					)
 					.await?;
+				schedule_ephemeral_response_deletion(ctx, interaction, EPHEMERAL_NOTICE_LIFETIME);
 				return Ok(());
 			}
 
@@ -408,6 +431,7 @@ pub(crate) async fn handle_component_interaction(
 	interaction
 		.edit_response(&ctx.http, EditInteractionResponse::new().content(response))
 		.await?;
+	schedule_ephemeral_response_deletion(ctx, interaction, EPHEMERAL_NOTICE_LIFETIME);
 	Ok(())
 }
 
@@ -451,6 +475,11 @@ async fn prompt_deletion_confirmation(
 			)
 			.await?;
 	}
+	schedule_ephemeral_response_deletion(
+		ctx,
+		interaction,
+		expiration_delay(expires_at, unix_time_secs()),
+	);
 	Ok(())
 }
 
@@ -470,6 +499,7 @@ async fn respond_ephemerally(
 	interaction
 		.edit_response(&ctx.http, EditInteractionResponse::new().content(content))
 		.await?;
+	schedule_ephemeral_response_deletion(ctx, interaction, EPHEMERAL_NOTICE_LIFETIME);
 	Ok(())
 }
 
@@ -497,9 +527,12 @@ async fn publish_render(
 
 #[cfg(test)]
 mod tests {
+	use std::time::Duration;
+
 	use super::{
-		component_custom_ids, controls_expired, parse_component_id, private_component_custom_ids,
-		render_attribution, ControlAction, ControlId, CONTROL_LIFETIME_SECS,
+		component_custom_ids, controls_expired, expiration_delay, parse_component_id,
+		private_component_custom_ids, render_attribution, ControlAction, ControlId,
+		CONTROL_LIFETIME_SECS,
 	};
 
 	#[test]
@@ -595,5 +628,12 @@ mod tests {
 		assert_eq!(CONTROL_LIFETIME_SECS, 300);
 		assert!(!controls_expired(500, 499));
 		assert!(controls_expired(500, 500));
+	}
+
+	#[test]
+	fn expiration_delay_saturates_when_the_deadline_has_passed() {
+		assert_eq!(expiration_delay(502, 500), Duration::from_secs(2));
+		assert_eq!(expiration_delay(500, 500), Duration::ZERO);
+		assert_eq!(expiration_delay(499, 500), Duration::ZERO);
 	}
 }

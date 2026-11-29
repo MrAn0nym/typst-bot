@@ -24,6 +24,7 @@ const PREAMBLE: &str = concat!(
 struct InlineMathHandler {
 	worker: Mutex<Worker>,
 	settings: InlineMathSettings,
+	owner_restriction: OwnerRestriction,
 	rendered_messages: Mutex<HashMap<(u64, u64), Vec<u64>>>,
 }
 
@@ -138,6 +139,19 @@ fn remove_rendered_message(
 	rendered_ids
 }
 
+fn is_rendered_message(
+	rendered_messages: &HashMap<(u64, u64), Vec<u64>>,
+	channel_id: u64,
+	message_id: u64,
+) -> bool {
+	rendered_messages.contains_key(&(channel_id, message_id))
+		|| rendered_messages.iter().any(
+			|((tracked_channel_id, _), rendered_ids)| {
+				*tracked_channel_id == channel_id && rendered_ids.contains(&message_id)
+			},
+		)
+}
+
 #[serenity::async_trait]
 impl EventHandler for InlineMathHandler {
 	async fn message(&self, ctx: Context, message: Message) {
@@ -172,8 +186,23 @@ impl EventHandler for InlineMathHandler {
 		ctx: Context,
 		channel_id: serenity::all::ChannelId,
 		deleted_message_id: serenity::all::MessageId,
-		_guild_id: Option<serenity::all::GuildId>,
+		guild_id: Option<serenity::all::GuildId>,
 	) {
+		let is_tracked = {
+			let rendered_messages = self.rendered_messages.lock().await;
+			is_rendered_message(
+				&*rendered_messages,
+				channel_id.get(),
+				deleted_message_id.get(),
+			)
+		};
+		if !is_tracked {
+			return;
+		}
+		if !self.owner_restriction.allows(&ctx.http, guild_id).await {
+			return;
+		}
+
 		if self
 			.settings
 			.consume_source_deletion(channel_id.get(), deleted_message_id.get())
@@ -216,6 +245,22 @@ impl InlineMathHandler {
 		}
 
 		let source_key = (message.channel_id.get(), message.id.get());
+		let has_previous_render = self
+			.rendered_messages
+			.lock()
+			.await
+			.contains_key(&source_key);
+		if !message.content.contains('$') && !has_previous_render {
+			return;
+		}
+		if !self
+			.owner_restriction
+			.allows(&ctx.http, message.guild_id)
+			.await
+		{
+			return;
+		}
+
 		let mut rendered_messages = self.rendered_messages.lock().await;
 		let previous_ids = rendered_messages.remove(&source_key).unwrap_or_default();
 		let mut failed_deletions = Vec::new();
@@ -305,12 +350,13 @@ impl InlineMathHandler {
 	}
 }
 
-pub async fn run(settings: InlineMathSettings) {
+pub async fn run(settings: InlineMathSettings, owner_restriction: OwnerRestriction) {
 	let token = crate::discord_token();
 
 	let handler = InlineMathHandler {
 		worker: Mutex::new(Worker::spawn().await.expect("spawning Typst worker")),
 		settings,
+		owner_restriction,
 		rendered_messages: Mutex::new(HashMap::new()),
 	};
 	let intents = GatewayIntents::GUILD_MESSAGES
@@ -328,9 +374,12 @@ pub async fn run(settings: InlineMathSettings) {
 
 #[cfg(test)]
 mod tests {
-	use super::{remove_rendered_message, source_for_message, InlineMathSettings, PREAMBLE};
 	use std::collections::HashMap;
 	use std::time::{SystemTime, UNIX_EPOCH};
+
+	use super::{
+		is_rendered_message, remove_rendered_message, source_for_message, InlineMathSettings, PREAMBLE,
+	};
 
 	#[test]
 	fn renders_the_entire_message_when_it_contains_a_dollar_sign() {
@@ -416,5 +465,15 @@ mod tests {
 		assert_eq!(remove_rendered_message(&mut rendered, 1, 10), vec![20, 21]);
 		assert_eq!(remove_rendered_message(&mut rendered, 1, 22), Vec::<u64>::new());
 		assert!(rendered.is_empty());
+	}
+
+	#[test]
+	fn identifies_tracked_source_and_render_messages() {
+		let rendered = HashMap::from([((1, 10), vec![20, 21])]);
+
+		assert!(is_rendered_message(&rendered, 1, 10));
+		assert!(is_rendered_message(&rendered, 1, 20));
+		assert!(!is_rendered_message(&rendered, 1, 30));
+		assert!(!is_rendered_message(&rendered, 2, 20));
 	}
 }
