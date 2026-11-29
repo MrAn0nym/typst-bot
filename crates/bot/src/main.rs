@@ -17,6 +17,7 @@
 mod bot;
 mod conversion;
 mod inline_math;
+mod owner;
 mod render_controls;
 mod worker;
 
@@ -37,8 +38,9 @@ fn discord_token() -> String {
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
 	let inline_math_settings = inline_math::InlineMathSettings::from_environment();
+	let owner_restriction = owner::OwnerRestriction::from_environment();
 	tokio::join!(
-		bot::run(inline_math_settings.clone()),
-		inline_math::run(inline_math_settings),
+		bot::run(inline_math_settings.clone(), owner_restriction.clone()),
+		inline_math::run(inline_math_settings, owner_restriction),
 	);
 }

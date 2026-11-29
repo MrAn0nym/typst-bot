@@ -6,3 +6,4 @@
 - [ ] Add optional formula numbering for renders, so users can refer to equations by number.
 - [ ] Improve automatic inline-math handling: ignore dollar signs inside code and allow automatic rendering to be disabled per channel.
 - [ ] Improve render readability with compact equation-sized output, light/dark themes, and a quick re-render option.
+- [ ] Currently there are many points, where the bot displays responses / informations in ephemeral messages, which all have to be manually dismissed by the user. Improve this UX
