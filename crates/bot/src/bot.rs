@@ -128,12 +128,15 @@ impl FromStr for Theme {
 	}
 }
 
-#[derive(Default, Debug, Clone, Copy)]
+#[derive(Default, Debug, Clone, Copy, poise::ChoiceParameter)]
 enum Theme {
-	Transparent,
-	Light,
 	#[default]
+	#[name = "Dark"]
 	Dark,
+	#[name = "Light"]
+	Light,
+	#[name = "Transparent"]
+	Transparent,
 }
 
 impl Theme {
@@ -166,11 +169,14 @@ impl FromStr for PageSize {
 	}
 }
 
-#[derive(Default, Debug, Clone, Copy)]
+#[derive(Default, Debug, Clone, Copy, poise::ChoiceParameter)]
 enum PageSize {
 	#[default]
+	#[name = "Preview"]
 	Preview,
+	#[name = "Auto"]
 	Auto,
+	#[name = "Default"]
 	Default,
 }
 
@@ -609,18 +615,18 @@ async fn render(
 async fn slash_render(
 	ctx: Context<'_>,
 	#[description = "Typst source code"] code: String,
-	#[description = "Preview, auto, or default page size"] pagesize: Option<String>,
-	#[description = "Dark, light, or transparent background"] theme: Option<String>,
+	#[description = "Preview, auto, or default page size"] pagesize: Option<PageSize>,
+	#[description = "Dark, light, or transparent background"] theme: Option<Theme>,
 	#[description = "Show the render privately with an option to publish it"] private_preview: Option<
 		bool,
 	>,
 ) -> Result<(), PoiseError> {
 	let mut preamble = Preamble::default();
 	if let Some(pagesize) = pagesize {
-		preamble.page_size = pagesize.parse().map_err(|_| "invalid page size")?;
+		preamble.page_size = pagesize;
 	}
 	if let Some(theme) = theme {
-		preamble.theme = theme.parse().map_err(|_| "invalid theme")?;
+		preamble.theme = theme;
 	}
 
 	let mut source = preamble.preamble();
@@ -1280,6 +1286,38 @@ mod tests {
 		let preamble = Theme::Transparent.preamble();
 
 		assert_eq!(preamble, "#set page(fill: none)\n");
+	}
+
+	#[test]
+	fn render_slash_options_expose_page_size_and_theme_choices() {
+		let command = super::slash_render();
+		let page_size = command
+			.parameters
+			.iter()
+			.find(|parameter| parameter.name == "pagesize")
+			.unwrap();
+		let theme = command
+			.parameters
+			.iter()
+			.find(|parameter| parameter.name == "theme")
+			.unwrap();
+
+		assert_eq!(
+			page_size
+				.choices
+				.iter()
+				.map(|choice| choice.name.as_str())
+				.collect::<Vec<_>>(),
+			vec!["Preview", "Auto", "Default"],
+		);
+		assert_eq!(
+			theme
+				.choices
+				.iter()
+				.map(|choice| choice.name.as_str())
+				.collect::<Vec<_>>(),
+			vec!["Dark", "Light", "Transparent"],
+		);
 	}
 
 	#[test]
