@@ -99,7 +99,7 @@ enum Theme {
 impl Theme {
 	const fn preamble(self) -> &'static str {
 		match self {
-			Self::Transparent => "",
+			Self::Transparent => "#set page(fill: none)\n",
 			Self::Light => "#set page(fill: white)\n",
 			Self::Dark => concat!(
 				"#set page(fill: rgb(49, 51, 56))\n",
@@ -245,7 +245,7 @@ The message context menu only works when you can send messages in that channel.
 **Theme** — `theme` / `t`
 - `dark` / `d` (default): Discord-dark background and text
 - `light` / `l`: white background
-- `transparent` / `t`: no page fill or text color override
+- `transparent` / `t`: transparent background with the default text color
 Slash options use the full values (`preview`, `auto`, `default`; `dark`, `light`, `transparent`).
 
 **Default preamble**
@@ -569,7 +569,7 @@ async fn slash_render(
 	#[description = "Typst source code"] code: String,
 	#[description = "Preview, auto, or default page size"]
 	pagesize: Option<String>,
-	#[description = "Dark, light, or transparent theme"]
+	#[description = "Dark, light, or transparent background"]
 	theme: Option<String>,
 	#[description = "Show the render privately with an option to publish it"]
 	private_preview: Option<bool>,
@@ -1214,7 +1214,14 @@ async fn handle_framework_event(
 
 #[cfg(test)]
 mod tests {
-	use super::{conversion_help, general_help, normalize_help_command, render_help};
+	use super::{conversion_help, general_help, normalize_help_command, render_help, Theme};
+
+	#[test]
+	fn transparent_theme_disables_page_fill_without_overriding_text_color() {
+		let preamble = Theme::Transparent.preamble();
+
+		assert_eq!(preamble, "#set page(fill: none)\n");
+	}
 
 	#[test]
 	fn message_context_menu_is_registered() {
@@ -1319,6 +1326,7 @@ mod tests {
 		assert!(help.contains("theme"));
 		assert!(help.contains("preview"));
 		assert!(help.contains("transparent"));
+		assert!(help.contains("transparent background with the default text color"));
 		assert!(help.contains("`/render`"));
 		assert!(help.contains("private_preview:true"));
 		assert!(help.contains("Publish button"));
