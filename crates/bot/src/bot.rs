@@ -17,7 +17,7 @@ use tokio::sync::{mpsc, Mutex};
 
 use crate::conversion::{
 	convert_document, decode_attachment, validate_attachment, validate_source, ConversionDirection,
-	ConversionInputError,
+	ConversionInputError, ConversionOptions,
 };
 use crate::inline_math::InlineMathSettings;
 use crate::owner::OwnerRestriction;
@@ -46,6 +46,46 @@ fn schedule_ephemeral_command_response_deletion(
 			eprintln!("WARN Failed to delete expired ephemeral response: {error:?}");
 		}
 	});
+}
+
+async fn send_error_reply(
+	ctx: Context<'_>,
+	content: String,
+	ephemeral: bool,
+) -> Result<(), PoiseError> {
+	let controls = create_render_components(ctx.author().id);
+	let sent = ctx
+		.send(
+			CreateReply::default()
+				.content(content)
+				.components(controls.components)
+				.ephemeral(ephemeral),
+		)
+		.await?;
+
+	if ephemeral {
+		match ctx {
+			poise::Context::Application(application_ctx) => {
+				schedule_ephemeral_command_response_deletion(
+					application_ctx.serenity_context(),
+					application_ctx.interaction,
+				);
+			}
+			poise::Context::Prefix(_) => {
+				unreachable!("ephemeral command errors only occur for slash commands")
+			}
+		}
+	} else {
+		let sent = sent.message().await?;
+		schedule_expiration(
+			ctx.serenity_context(),
+			sent.channel_id,
+			sent.id,
+			controls.expires_at,
+		);
+	}
+
+	Ok(())
 }
 
 /// Prevent garbled output from codeblocks unwittingly terminated by their own content.
@@ -333,7 +373,9 @@ fn conversion_help() -> String {
 **Convert between Typst and LaTeX**
 Use `/latex-to-typst` with LaTeX source text or one attached `.tex` file, or
 `/typst-to-latex` with Typst source text or one attached `.typ` file. Text input returns
-converted text; file input returns a converted file. Inputs are limited to 1 MiB."
+converted text; file input returns a converted file. Inputs are limited to 1 MiB.
+Set `math_only:true` to convert a math expression, or `full_document:false` to omit document
+wrappers and packages."
 		.to_owned()
 }
 
@@ -555,7 +597,7 @@ async fn render(
 				"An error occurred:\n```ansi\n{}\n```",
 				sanitize_code_block(&format!("{error:?}")),
 			);
-			ctx.reply(message).await?;
+			send_error_reply(ctx, message, false).await?;
 		}
 	}
 
@@ -567,12 +609,11 @@ async fn render(
 async fn slash_render(
 	ctx: Context<'_>,
 	#[description = "Typst source code"] code: String,
-	#[description = "Preview, auto, or default page size"]
-	pagesize: Option<String>,
-	#[description = "Dark, light, or transparent theme"]
-	theme: Option<String>,
-	#[description = "Show the render privately with an option to publish it"]
-	private_preview: Option<bool>,
+	#[description = "Preview, auto, or default page size"] pagesize: Option<String>,
+	#[description = "Dark, light, or transparent theme"] theme: Option<String>,
+	#[description = "Show the render privately with an option to publish it"] private_preview: Option<
+		bool,
+	>,
 ) -> Result<(), PoiseError> {
 	let mut preamble = Preamble::default();
 	if let Some(pagesize) = pagesize {
@@ -603,8 +644,7 @@ async fn slash_render(
 			} else {
 				create_render_components(ctx.author().id)
 			};
-			let mut message = CreateReply::default()
-				.components(controls.components);
+			let mut message = CreateReply::default().components(controls.components);
 
 			let mut content = format!("{}\n", render_attribution(ctx.author().id.get()));
 			if res.images.is_empty() {
@@ -652,20 +692,7 @@ async fn slash_render(
 				"An error occurred:\n```ansi\n{}\n```",
 				sanitize_code_block(&format!("{error:?}")),
 			);
-			ctx.reply(message).await?;
-			if private_preview {
-				match ctx {
-					poise::Context::Application(application_ctx) => {
-						schedule_ephemeral_command_response_deletion(
-							application_ctx.serenity_context(),
-							application_ctx.interaction,
-						);
-					}
-					poise::Context::Prefix(_) => {
-						unreachable!("slash commands only run as interactions")
-					}
-				}
-			}
+			send_error_reply(ctx, message, private_preview).await?;
 		}
 	}
 
@@ -695,9 +722,7 @@ fn normalize_context_menu_source(content: &str) -> Option<String> {
 	}
 
 	let pattern = format!("`{ZERO_WIDTH_JOINER}`");
-	source = source
-		.replace(&pattern, "``")
-		.replace(&pattern, "``");
+	source = source.replace(&pattern, "``").replace(&pattern, "``");
 
 	(!source.trim().is_empty()).then(|| source)
 }
@@ -729,7 +754,8 @@ async fn render_message(ctx: Context<'_>, message: Message) -> Result<(), PoiseE
 	}
 
 	let Some(source) = context_menu_source(&message) else {
-		ctx.reply("The selected message does not contain any text to render.")
+		ctx
+			.reply("The selected message does not contain any text to render.")
 			.await?;
 		return Ok(());
 	};
@@ -741,11 +767,7 @@ async fn render_message(ctx: Context<'_>, message: Message) -> Result<(), PoiseE
 
 	let pool = &ctx.data().pool;
 	let (progress_send, _progress_recv) = mpsc::channel(4);
-	let res = pool
-		.lock()
-		.await
-		.render(render_source, progress_send)
-		.await;
+	let res = pool.lock().await.render(render_source, progress_send).await;
 
 	match res {
 		Ok(res) => {
@@ -755,8 +777,7 @@ async fn render_message(ctx: Context<'_>, message: Message) -> Result<(), PoiseE
 				message.channel_id,
 				message.id,
 			);
-			let mut message_reply = CreateReply::default()
-				.components(controls.components);
+			let mut message_reply = CreateReply::default().components(controls.components);
 
 			let mut content = format!("{}\n", render_attribution(ctx.author().id.get()));
 			if res.images.is_empty() {
@@ -802,17 +823,14 @@ async fn render_message(ctx: Context<'_>, message: Message) -> Result<(), PoiseE
 				"An error occurred:\n```ansi\n{}\n```",
 				sanitize_code_block(&format!("{error:?}")),
 			);
-			ctx.reply(reply).await?;
+			send_error_reply(ctx, reply, false).await?;
 		}
 	}
 
 	Ok(())
 }
 
-async fn can_write_in_channel(
-	ctx: Context<'_>,
-	channel_id: ChannelId,
-) -> Result<bool, PoiseError> {
+async fn can_write_in_channel(ctx: Context<'_>, channel_id: ChannelId) -> Result<bool, PoiseError> {
 	let channel = channel_id.to_channel(ctx.serenity_context()).await?;
 	Ok(match channel {
 		Channel::Private(_) => true,
@@ -828,9 +846,7 @@ async fn can_write_in_channel(
 			let permissions = guild.user_permissions_in(&channel, member.as_ref());
 			let required_permission = if matches!(
 				channel.kind,
-				ChannelType::PublicThread
-					| ChannelType::PrivateThread
-					| ChannelType::NewsThread
+				ChannelType::PublicThread | ChannelType::PrivateThread | ChannelType::NewsThread
 			) {
 				Permissions::SEND_MESSAGES_IN_THREADS
 			} else {
@@ -849,7 +865,11 @@ async fn help(
 	#[description = "Specific command to show help about"] command: Option<String>,
 ) -> Result<(), PoiseError> {
 	match normalize_help_command(command.as_deref()) {
-		None => ctx.send(CreateReply::default().embed(general_help_embed())).await?,
+		None => {
+			ctx
+				.send(CreateReply::default().embed(general_help_embed()))
+				.await?
+		}
 		Some("render") => {
 			let embed = CreateEmbed::new()
 				.title("Render Typst")
@@ -857,9 +877,7 @@ async fn help(
 			ctx.send(CreateReply::default().embed(embed)).await?
 		}
 		Some("ast") => {
-			let embed = CreateEmbed::new()
-				.title("AST")
-				.description(ast_help());
+			let embed = CreateEmbed::new().title("AST").description(ast_help());
 			ctx.send(CreateReply::default().embed(embed)).await?
 		}
 		Some("latex-to-typst") | Some("typst-to-latex") => {
@@ -869,34 +887,37 @@ async fn help(
 			ctx.send(CreateReply::default().embed(embed)).await?
 		}
 		Some("version") => {
-			ctx.send(
-				CreateReply::default().embed(
-					CreateEmbed::new()
-						.title("Version")
-						.description(version_help()),
-				),
-			)
-			.await?
+			ctx
+				.send(
+					CreateReply::default().embed(
+						CreateEmbed::new()
+							.title("Version")
+							.description(version_help()),
+					),
+				)
+				.await?
 		}
 		Some("source") => {
-			ctx.send(
-				CreateReply::default().embed(
-					CreateEmbed::new()
-						.title("Source")
-						.description(source_help()),
-				),
-			)
-			.await?
+			ctx
+				.send(
+					CreateReply::default().embed(
+						CreateEmbed::new()
+							.title("Source")
+							.description(source_help()),
+					),
+				)
+				.await?
 		}
 		Some("inline_math") => {
-			ctx.send(
-				CreateReply::default().embed(
-					CreateEmbed::new()
-						.title("Inline math")
-						.description(inline_math_help()),
-				),
-			)
-			.await?
+			ctx
+				.send(
+					CreateReply::default().embed(
+						CreateEmbed::new()
+							.title("Inline math")
+							.description(inline_math_help()),
+					),
+				)
+				.await?
 		}
 		Some("help") => {
 			let embed = CreateEmbed::new()
@@ -905,10 +926,11 @@ async fn help(
 			ctx.send(CreateReply::default().embed(embed)).await?
 		}
 		Some(command) => {
-			ctx.say(format!(
-				"Unknown command `{command}`.\nUse `/help` or `?help` to see available commands."
-			))
-			.await?
+			ctx
+				.say(format!(
+					"Unknown command `{command}`.\nUse `/help` or `?help` to see available commands."
+				))
+				.await?
 		}
 	};
 	Ok(())
@@ -921,22 +943,25 @@ async fn inline_math(
 	#[description = "Whether automatic inline-math rendering is enabled"] enabled: bool,
 ) -> Result<(), PoiseError> {
 	let Some(guild_id) = ctx.guild_id() else {
-		ctx.reply("Inline-math settings are only available in servers.")
+		ctx
+			.reply("Inline-math settings are only available in servers.")
 			.await?;
 		return Ok(());
 	};
 
-	ctx.data()
+	ctx
+		.data()
 		.inline_math_settings
 		.set_enabled(guild_id.get(), enabled)
 		.await;
 
-	ctx.reply(if enabled {
-		"Automatic inline-math rendering is enabled."
-	} else {
-		"Automatic inline-math rendering is disabled."
-	})
-	.await?;
+	ctx
+		.reply(if enabled {
+			"Automatic inline-math rendering is enabled."
+		} else {
+			"Automatic inline-math rendering is disabled."
+		})
+		.await?;
 	Ok(())
 }
 
@@ -999,7 +1024,7 @@ async fn respond_with_ast(ctx: Context<'_>, source: String) -> Result<(), PoiseE
 				"An error occurred:\n```ansi\n{}```",
 				sanitize_code_block(&format!("{error:?}")),
 			);
-			ctx.reply(message).await?;
+			send_error_reply(ctx, message, false).await?;
 		}
 	}
 
@@ -1047,34 +1072,44 @@ async fn convert(
 	direction: ConversionDirection,
 	source: Option<String>,
 	attachment: Option<Attachment>,
+	options: ConversionOptions,
 ) -> Result<(), PoiseError> {
 	ctx.defer().await?;
 
 	let (source, is_attachment) = match conversion_source(direction, source, attachment).await {
 		Ok(source) => source,
 		Err(error) => {
-			ctx.say(error.to_string()).await?;
+			send_error_reply(ctx, error.to_string(), false).await?;
 			return Ok(());
 		}
 	};
 
-	let converted =
-		match tokio::task::spawn_blocking(move || convert_document(direction, &source)).await {
-			Ok(converted) if !converted.trim().is_empty() => converted,
-			Ok(_) => {
-				ctx
-					.say("Tylax did not produce output for this source.")
-					.await?;
-				return Ok(());
-			}
-			Err(error) => {
-				eprintln!("ERROR Tylax conversion task failed: {error:?}");
-				ctx
-					.say("Conversion failed unexpectedly. Please try again.")
-					.await?;
-				return Ok(());
-			}
-		};
+	let converted = match tokio::task::spawn_blocking(move || {
+		convert_document(direction, &source, options)
+	})
+	.await
+	{
+		Ok(converted) if !converted.trim().is_empty() => converted,
+		Ok(_) => {
+			send_error_reply(
+				ctx,
+				"Tylax did not produce output for this source.".to_owned(),
+				false,
+			)
+			.await?;
+			return Ok(());
+		}
+		Err(error) => {
+			eprintln!("ERROR Tylax conversion task failed: {error:?}");
+			send_error_reply(
+				ctx,
+				"Conversion failed unexpectedly. Please try again.".to_owned(),
+				false,
+			)
+			.await?;
+			return Ok(());
+		}
+	};
 
 	if is_attachment {
 		ctx
@@ -1118,8 +1153,20 @@ async fn latex_to_typst(
 	ctx: Context<'_>,
 	#[description = "LaTeX source text"] source: Option<String>,
 	#[description = "A .tex file to convert"] file: Option<Attachment>,
+	#[description = "Convert only a math expression"] math_only: Option<bool>,
+	#[description = "Include document wrappers and packages"] full_document: Option<bool>,
 ) -> Result<(), PoiseError> {
-	convert(ctx, ConversionDirection::LatexToTypst, source, file).await
+	convert(
+		ctx,
+		ConversionDirection::LatexToTypst,
+		source,
+		file,
+		ConversionOptions {
+			math_only: math_only.unwrap_or(false),
+			full_document: full_document.unwrap_or(true),
+		},
+	)
+	.await
 }
 
 /// Convert Typst source to LaTeX.
@@ -1128,8 +1175,20 @@ async fn typst_to_latex(
 	ctx: Context<'_>,
 	#[description = "Typst source text"] source: Option<String>,
 	#[description = "A .typ file to convert"] file: Option<Attachment>,
+	#[description = "Convert only a math expression"] math_only: Option<bool>,
+	#[description = "Include document wrappers and packages"] full_document: Option<bool>,
 ) -> Result<(), PoiseError> {
-	convert(ctx, ConversionDirection::TypstToLatex, source, file).await
+	convert(
+		ctx,
+		ConversionDirection::TypstToLatex,
+		source,
+		file,
+		ConversionOptions {
+			math_only: math_only.unwrap_or(false),
+			full_document: full_document.unwrap_or(true),
+		},
+	)
+	.await
 }
 
 /// Show the bot's Typst version.
@@ -1156,7 +1215,7 @@ The bot is using Typst [version **{typst_version}**](<https://github.com/typst/t
 		}
 		Err(error) => {
 			let message = format!("An error occurred:\n```ansi\n{error}```");
-			ctx.reply(message).await?;
+			send_error_reply(ctx, message, false).await?;
 		}
 	}
 
@@ -1283,7 +1342,7 @@ mod tests {
 		assert!(help.contains("`/version`"));
 		assert!(help.contains("`/source`"));
 		assert!(help.contains("`/inline-math enabled:"));
-    assert!(help.contains("private_preview:true"));
+		assert!(help.contains("private_preview:true"));
 		assert!(help.contains("$...$"));
 	}
 
@@ -1301,6 +1360,8 @@ mod tests {
 		assert!(help.contains("`.tex`"));
 		assert!(help.contains("`.typ`"));
 		assert!(help.contains("1 MiB"));
+		assert!(help.contains("math_only:true"));
+		assert!(help.contains("full_document:false"));
 	}
 
 	#[test]
@@ -1327,9 +1388,15 @@ mod tests {
 	#[test]
 	fn help_command_aliases_resolve_to_canonical_names() {
 		assert_eq!(normalize_help_command(Some("r")), Some("render"));
-		assert_eq!(normalize_help_command(Some("render-prefix")), Some("render"));
+		assert_eq!(
+			normalize_help_command(Some("render-prefix")),
+			Some("render")
+		);
 		assert_eq!(normalize_help_command(Some("ast-prefix")), Some("ast"));
-		assert_eq!(normalize_help_command(Some("inline-math")), Some("inline_math"));
+		assert_eq!(
+			normalize_help_command(Some("inline-math")),
+			Some("inline_math")
+		);
 		assert_eq!(normalize_help_command(Some("render")), Some("render"));
 		assert_eq!(normalize_help_command(None), None);
 		assert_eq!(normalize_help_command(Some("unknown")), Some("unknown"));

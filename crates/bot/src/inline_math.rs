@@ -9,7 +9,9 @@ use serenity::all::{
 use tokio::sync::{mpsc, Mutex, RwLock};
 
 use crate::owner::OwnerRestriction;
-use crate::render_controls::{create_components, render_attribution, schedule_expiration};
+use crate::render_controls::{
+	create_components, create_render_components, render_attribution, schedule_expiration,
+};
 use crate::worker::Worker;
 
 const PREAMBLE: &str = concat!(
@@ -38,8 +40,8 @@ pub(crate) struct InlineMathSettings {
 
 impl InlineMathSettings {
 	pub(crate) fn from_environment() -> Self {
-		let settings_directory = std::env::var_os("SETTINGS_DIRECTORY")
-			.or_else(|| std::env::var_os("CACHE_DIRECTORY"));
+		let settings_directory =
+			std::env::var_os("SETTINGS_DIRECTORY").or_else(|| std::env::var_os("CACHE_DIRECTORY"));
 		let Some(settings_directory) = settings_directory else {
 			return Self::default();
 		};
@@ -98,28 +100,32 @@ impl InlineMathSettings {
 	}
 
 	pub(crate) async fn mark_source_deletion(&self, channel_id: u64, message_id: u64) {
-		self.pending_source_deletions
+		self
+			.pending_source_deletions
 			.lock()
 			.await
 			.insert((channel_id, message_id));
 	}
 
 	pub(crate) async fn cancel_source_deletion(&self, channel_id: u64, message_id: u64) {
-		self.pending_source_deletions
+		self
+			.pending_source_deletions
 			.lock()
 			.await
 			.remove(&(channel_id, message_id));
 	}
 
 	async fn is_source_deletion_pending(&self, channel_id: u64, message_id: u64) -> bool {
-		self.pending_source_deletions
+		self
+			.pending_source_deletions
 			.lock()
 			.await
 			.contains(&(channel_id, message_id))
 	}
 
 	async fn consume_source_deletion(&self, channel_id: u64, message_id: u64) -> bool {
-		self.pending_source_deletions
+		self
+			.pending_source_deletions
 			.lock()
 			.await
 			.remove(&(channel_id, message_id))
@@ -127,7 +133,16 @@ impl InlineMathSettings {
 }
 
 fn source_for_message(content: &str) -> Option<String> {
-	content.contains('$').then(|| format!("{PREAMBLE}{content}"))
+	let has_tex_prefix = content.strip_prefix(",tex").is_some_and(|suffix| {
+		suffix.is_empty() || suffix.chars().next().is_some_and(char::is_whitespace)
+	});
+	if has_tex_prefix {
+		return None;
+	}
+
+	content
+		.contains('$')
+		.then(|| format!("{PREAMBLE}{content}"))
 }
 
 fn is_unknown_message_response(status_code: u16, error_code: isize) -> bool {
@@ -157,11 +172,11 @@ fn is_rendered_message(
 	message_id: u64,
 ) -> bool {
 	rendered_messages.contains_key(&(channel_id, message_id))
-		|| rendered_messages.iter().any(
-			|((tracked_channel_id, _), rendered_ids)| {
+		|| rendered_messages
+			.iter()
+			.any(|((tracked_channel_id, _), rendered_ids)| {
 				*tracked_channel_id == channel_id && rendered_ids.contains(&message_id)
-			},
-		)
+			})
 }
 
 #[serenity::async_trait]
@@ -190,14 +205,10 @@ impl EventHandler for InlineMathHandler {
 			None => match event.channel_id.message(&ctx.http, event.id).await {
 				Ok(message) => message,
 				Err(error) => {
-					if let serenity::Error::Http(
-						serenity::http::HttpError::UnsuccessfulRequest(response),
-					) = &error
+					if let serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response)) =
+						&error
 					{
-						if is_unknown_message_response(
-							response.status_code.as_u16(),
-							response.error.code,
-						) {
+						if is_unknown_message_response(response.status_code.as_u16(), response.error.code) {
 							return;
 						}
 					}
@@ -301,9 +312,7 @@ impl InlineMathHandler {
 				.delete_message(&ctx.http, serenity::all::MessageId::new(rendered_id))
 				.await
 			{
-				eprintln!(
-					"ERROR Failed to remove previous inline-math render {rendered_id}: {error:?}"
-				);
+				eprintln!("ERROR Failed to remove previous inline-math render {rendered_id}: {error:?}");
 				failed_deletions.push(rendered_id);
 			}
 		}
@@ -321,7 +330,12 @@ impl InlineMathHandler {
 		};
 
 		let (progress_sender, _progress_receiver) = mpsc::channel(1);
-		let rendered = self.worker.lock().await.render(source, progress_sender).await;
+		let rendered = self
+			.worker
+			.lock()
+			.await
+			.render(source, progress_sender)
+			.await;
 		let reply = match rendered {
 			Ok(rendered) if !rendered.images.is_empty() => {
 				let controls = create_components(
@@ -365,9 +379,29 @@ impl InlineMathHandler {
 				.content("The message rendered without producing any pages."),
 			Err(error) => {
 				eprintln!("ERROR Failed to render inline math: {error:?}");
-				CreateMessage::new()
-					.reference_message(message)
-					.content(format!("Failed to render message: {error}"))
+				let controls = create_render_components(message.author.id);
+				let expires_at = controls.expires_at;
+				match message
+					.channel_id
+					.send_message(
+						&ctx.http,
+						CreateMessage::new()
+							.reference_message(message)
+							.content(format!("Failed to render message: {error}"))
+							.components(controls.components),
+					)
+					.await
+				{
+					Ok(response) => {
+						rendered_messages
+							.entry(source_key)
+							.or_default()
+							.push(response.id.get());
+						schedule_expiration(ctx, response.channel_id, response.id, expires_at);
+					}
+					Err(error) => eprintln!("ERROR Failed to send inline-math error: {error:?}"),
+				}
+				return;
 			}
 		};
 
@@ -409,8 +443,8 @@ mod tests {
 	use std::time::{SystemTime, UNIX_EPOCH};
 
 	use super::{
-		is_rendered_message, is_unknown_message_response, remove_rendered_message,
-		source_for_message, InlineMathSettings, PREAMBLE,
+		is_rendered_message, is_unknown_message_response, remove_rendered_message, source_for_message,
+		InlineMathSettings, PREAMBLE,
 	};
 
 	#[test]
@@ -435,8 +469,19 @@ mod tests {
 	}
 
 	#[test]
+	fn tex_prefix_disables_automatic_rendering() {
+		assert_eq!(source_for_message(",tex $x$"), None);
+		assert_eq!(source_for_message(",tex\n$x$"), None);
+		assert!(source_for_message(",text $x$").is_some());
+		assert!(source_for_message("Text ,tex $x$").is_some());
+	}
+
+	#[test]
 	fn renders_messages_with_single_or_unpaired_dollar_signs() {
-		assert_eq!(source_for_message("Price: $5").as_deref(), Some(format!("{PREAMBLE}Price: $5").as_str()));
+		assert_eq!(
+			source_for_message("Price: $5").as_deref(),
+			Some(format!("{PREAMBLE}Price: $5").as_str())
+		);
 	}
 
 	#[tokio::test]
@@ -498,13 +543,13 @@ mod tests {
 
 	#[test]
 	fn deleting_a_source_returns_its_renders_and_forgets_deleted_render_ids() {
-		let mut rendered = HashMap::from([
-			((1, 10), vec![20, 21]),
-			((1, 11), vec![22]),
-		]);
+		let mut rendered = HashMap::from([((1, 10), vec![20, 21]), ((1, 11), vec![22])]);
 
 		assert_eq!(remove_rendered_message(&mut rendered, 1, 10), vec![20, 21]);
-		assert_eq!(remove_rendered_message(&mut rendered, 1, 22), Vec::<u64>::new());
+		assert_eq!(
+			remove_rendered_message(&mut rendered, 1, 22),
+			Vec::<u64>::new()
+		);
 		assert!(rendered.is_empty());
 	}
 
