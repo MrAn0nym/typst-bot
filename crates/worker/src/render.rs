@@ -106,3 +106,35 @@ pub fn render(sandbox: &Sandbox, source: String) -> Result<Rendered, String> {
 		warnings: format_diagnostics(&world, &warnings),
 	})
 }
+
+#[cfg(test)]
+mod tests {
+	use super::render;
+	use crate::sandbox::Sandbox;
+
+	#[test]
+	fn page_without_fill_renders_with_transparent_background() {
+		let previous_cache_directory = std::env::var_os("CACHE_DIRECTORY");
+		std::env::set_var("CACHE_DIRECTORY", std::env::temp_dir());
+		let sandbox = Sandbox::new();
+		if let Some(cache_directory) = previous_cache_directory {
+			std::env::set_var("CACHE_DIRECTORY", cache_directory);
+		} else {
+			std::env::remove_var("CACHE_DIRECTORY");
+		}
+
+		let rendered = render(
+			&sandbox,
+			"#set page(width: 20pt, height: 20pt, margin: 0pt, fill: none)\n\
+			 #rect(width: 5pt, height: 5pt, fill: black)"
+				.to_owned(),
+		)
+		.unwrap();
+		let image = image::load_from_memory(&rendered.images[0])
+			.unwrap()
+			.to_rgba8();
+
+		assert_eq!(image.get_pixel(image.width() - 1, image.height() - 1)[3], 0);
+		assert!(image.get_pixel(0, 0)[3] > 0);
+	}
+}
