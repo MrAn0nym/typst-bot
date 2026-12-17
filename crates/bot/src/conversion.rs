@@ -6,6 +6,21 @@ pub(crate) enum ConversionDirection {
 	TypstToLatex,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ConversionOptions {
+	pub math_only: bool,
+	pub full_document: bool,
+}
+
+impl Default for ConversionOptions {
+	fn default() -> Self {
+		Self {
+			math_only: false,
+			full_document: true,
+		}
+	}
+}
+
 impl ConversionDirection {
 	pub(crate) const fn input_extension(self) -> &'static str {
 		match self {
@@ -47,10 +62,30 @@ pub(crate) enum ConversionInputError {
 	AttachmentDownloadFailed,
 }
 
-pub(crate) fn convert_document(direction: ConversionDirection, source: &str) -> String {
+pub(crate) fn convert_document(
+	direction: ConversionDirection,
+	source: &str,
+	options: ConversionOptions,
+) -> String {
 	match direction {
-		ConversionDirection::LatexToTypst => tylax::latex_document_to_typst(source),
-		ConversionDirection::TypstToLatex => tylax::typst_document_to_latex(source),
+		ConversionDirection::LatexToTypst if options.math_only => tylax::latex_to_typst(source),
+		ConversionDirection::LatexToTypst if options.full_document => {
+			tylax::latex_document_to_typst(source)
+		}
+		ConversionDirection::LatexToTypst => {
+			let mut tylax_options = tylax::L2TOptions::default();
+			tylax_options.preamble = tylax::PreambleMode::None;
+			tylax::latex_document_to_typst_with_options(source, &tylax_options)
+		}
+		ConversionDirection::TypstToLatex => {
+			let mut tylax_options = tylax::T2LOptions::default();
+			tylax_options.math_only = options.math_only;
+			tylax_options.full_document = options.full_document && !options.math_only;
+			if !tylax_options.full_document {
+				tylax_options.wrapper = tylax::DocumentWrapperMode::BodyOnly;
+			}
+			tylax::typst_to_latex_with_options(source, &tylax_options)
+		}
 	}
 }
 
@@ -100,7 +135,7 @@ fn validate_size(size: usize) -> Result<(), ConversionInputError> {
 mod tests {
 	use super::{
 		convert_document, decode_attachment, validate_attachment, validate_source, ConversionDirection,
-		ConversionInputError, MAX_INPUT_BYTES,
+		ConversionInputError, ConversionOptions, MAX_INPUT_BYTES,
 	};
 
 	#[test]
@@ -111,7 +146,11 @@ mod tests {
 Hello, world!
 \end{document}"#;
 
-		let converted = convert_document(ConversionDirection::LatexToTypst, source);
+		let converted = convert_document(
+			ConversionDirection::LatexToTypst,
+			source,
+			ConversionOptions::default(),
+		);
 
 		assert!(converted.contains("Introduction"));
 		assert!(converted.contains("Hello, world!"));
@@ -121,11 +160,71 @@ Hello, world!
 	fn converts_typst_documents_to_latex() {
 		let source = "= Introduction\n\nHello, *world*!";
 
-		let converted = convert_document(ConversionDirection::TypstToLatex, source);
+		let converted = convert_document(
+			ConversionDirection::TypstToLatex,
+			source,
+			ConversionOptions::default(),
+		);
 
 		assert!(converted.contains("Introduction"));
 		assert!(converted.contains("Hello"));
 		assert!(converted.contains(r"\section"));
+	}
+
+	#[test]
+	fn math_only_options_convert_formulas_without_document_wrappers() {
+		let latex = convert_document(
+			ConversionDirection::LatexToTypst,
+			r"\frac{1}{2}",
+			ConversionOptions {
+				math_only: true,
+				full_document: true,
+			},
+		);
+		let typst = convert_document(
+			ConversionDirection::TypstToLatex,
+			"$frac(1, 2)$",
+			ConversionOptions {
+				math_only: true,
+				full_document: true,
+			},
+		);
+
+		assert!(latex.contains("frac") || latex.contains('/'));
+		assert!(typst.contains(r"\frac"));
+		assert!(!typst.contains(r"\documentclass"));
+	}
+
+	#[test]
+	fn document_conversion_can_omit_typst_preamble_and_latex_wrapper() {
+		let latex = convert_document(
+			ConversionDirection::LatexToTypst,
+			r#"\documentclass{article}
+\usepackage{amsmath}
+\begin{document}
+Hello
+\end{document}"#,
+			ConversionOptions {
+				math_only: false,
+				full_document: false,
+			},
+		);
+		let typst = convert_document(
+			ConversionDirection::TypstToLatex,
+			"= Heading\n\nHello",
+			ConversionOptions {
+				math_only: false,
+				full_document: false,
+			},
+		);
+
+		assert!(latex.contains("Hello"));
+		assert!(!latex.contains("#set page"));
+		assert!(typst.contains("Hello"));
+		assert!(!typst.contains(r"\documentclass"));
+		assert!(!typst.contains(r"\usepackage"));
+		assert!(!typst.contains(r"\begin{document}"));
+		assert!(!typst.contains(r"\end{document}"));
 	}
 
 	#[test]

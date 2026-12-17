@@ -46,11 +46,9 @@ pub(crate) fn create_components(
 ) -> RenderControls {
 	let expires_at = unix_time_secs() + CONTROL_LIFETIME_SECS;
 	let delete_render = format!("typst:v1:{expires_at}:{}:render", owner_id.get());
-	let mut buttons = vec![
-		CreateButton::new(delete_render)
-			.style(ButtonStyle::Secondary)
-			.emoji(ReactionType::Unicode("🗑️".to_owned())),
-	];
+	let mut buttons = vec![CreateButton::new(delete_render)
+		.style(ButtonStyle::Secondary)
+		.emoji(ReactionType::Unicode("🗑️".to_owned()))];
 
 	if owner_id == source_author_id {
 		let delete_source = component_custom_ids(
@@ -268,9 +266,7 @@ pub(crate) async fn handle_component_interaction(
 					.edit_response(
 						&ctx.http,
 						EditInteractionResponse::new()
-							.content(
-								"Unable to publish this render. It remains private; please try again.",
-							)
+							.content("Unable to publish this render. It remains private; please try again.")
 							.components(controls.components),
 					)
 					.await?;
@@ -317,9 +313,7 @@ pub(crate) async fn handle_component_interaction(
 			interaction
 				.create_response(
 					&ctx.http,
-					CreateInteractionResponse::Defer(
-						CreateInteractionResponseMessage::new().ephemeral(true),
-					),
+					CreateInteractionResponse::Defer(CreateInteractionResponseMessage::new().ephemeral(true)),
 				)
 				.await?;
 			let source_message = match ChannelId::new(*channel_id)
@@ -332,8 +326,7 @@ pub(crate) async fn handle_component_interaction(
 					interaction
 						.edit_response(
 							&ctx.http,
-							EditInteractionResponse::new()
-								.content("Unable to verify the original message."),
+							EditInteractionResponse::new().content("Unable to verify the original message."),
 						)
 						.await?;
 					schedule_ephemeral_response_deletion(ctx, interaction, EPHEMERAL_NOTICE_LIFETIME);
@@ -380,8 +373,7 @@ pub(crate) async fn handle_component_interaction(
 				.await?;
 			return Ok(());
 		}
-		ControlAction::ConfirmDeleteRender { .. }
-		| ControlAction::ConfirmDeleteSource { .. } => {}
+		ControlAction::ConfirmDeleteRender { .. } | ControlAction::ConfirmDeleteSource { .. } => {}
 		ControlAction::PublishRender => unreachable!(),
 	}
 
@@ -393,9 +385,11 @@ pub(crate) async fn handle_component_interaction(
 		ControlAction::ConfirmDeleteRender {
 			channel_id,
 			message_id,
-		} => ChannelId::new(channel_id)
-			.delete_message(&ctx.http, MessageId::new(message_id))
-			.await,
+		} => {
+			ChannelId::new(channel_id)
+				.delete_message(&ctx.http, MessageId::new(message_id))
+				.await
+		}
 		ControlAction::ConfirmDeleteSource {
 			channel_id,
 			message_id,
@@ -490,9 +484,7 @@ async fn respond_ephemerally(
 	interaction
 		.create_response(
 			&ctx.http,
-			CreateInteractionResponse::Defer(
-				CreateInteractionResponseMessage::new().ephemeral(true),
-			),
+			CreateInteractionResponse::Defer(CreateInteractionResponseMessage::new().ephemeral(true)),
 		)
 		.await?;
 	interaction
@@ -502,10 +494,7 @@ async fn respond_ephemerally(
 	Ok(())
 }
 
-async fn publish_render(
-	ctx: &Context,
-	interaction: &ComponentInteraction,
-) -> serenity::Result<()> {
+async fn publish_render(ctx: &Context, interaction: &ComponentInteraction) -> serenity::Result<()> {
 	let controls = create_render_components(interaction.user.id);
 	let mut message = CreateMessage::new()
 		.content(interaction.message.content.clone())
@@ -531,9 +520,9 @@ mod tests {
 	use serenity::all::CreateInteractionResponse;
 
 	use super::{
-		component_custom_ids, controls_expired, deletion_in_progress_response,
-		expiration_delay, parse_component_id, private_component_custom_ids, render_attribution,
-		ControlAction, ControlId, CONFIRMATION_PROMPT_LIFETIME, CONTROL_LIFETIME_SECS,
+		component_custom_ids, controls_expired, deletion_in_progress_response, expiration_delay,
+		parse_component_id, private_component_custom_ids, render_attribution, ControlAction, ControlId,
+		CONFIRMATION_PROMPT_LIFETIME, CONTROL_LIFETIME_SECS,
 	};
 
 	#[test]
@@ -631,10 +620,7 @@ mod tests {
 				action: ControlAction::PublishRender,
 			}),
 		);
-		assert_eq!(
-			parse_component_id("typst:v1:500:42:publish:extra"),
-			None,
-		);
+		assert_eq!(parse_component_id("typst:v1:500:42:publish:extra"), None,);
 	}
 
 	#[test]

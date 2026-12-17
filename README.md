@@ -9,6 +9,8 @@ creator.
 
 To render an existing message, right-click it in Discord and choose **Als Typst rendern**.
 Plain message text and fenced Typst code blocks are supported.
+Prefix an inline-math message with `,tex` to prevent it from being rendered automatically.
+Generated render errors include a delete control, like successful renders.
 
 Use `/render private_preview:true` to receive an ephemeral preview with a button to publish it
 to the channel. The regular `/render` response remains public by default.
@@ -45,6 +47,8 @@ Use `/latex-to-typst` to convert LaTeX source or `/typst-to-latex` to convert Ty
 Each command accepts either pasted source text or one attached `.tex` / `.typ` file, up to
 1 MiB. Text input returns converted text; file input returns a converted file. If inline
 output exceeds Discord's message limit, it is returned as an attachment instead.
+Set `math_only:true` to convert only a math expression, or `full_document:false` to omit
+document wrappers and packages.
 
 Conversion runs locally through [Tylax](https://github.com/scipenai/tylax); source is not
 sent to an external conversion service. Tylax does not support every feature of either
